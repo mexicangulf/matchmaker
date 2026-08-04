@@ -3,6 +3,16 @@ import { createServer } from "node:http";
 import { Server, Socket } from "socket.io";
 import jwt from "jsonwebtoken";
 import { readFileSync, existsSync } from "node:fs";
+import postgres from "postgres";
+
+const sql = postgres({
+  host: process.env.POSTGRES_HOST ?? "localhost",
+  port: Number(process.env.POSTGRES_PORT ?? 5432),
+  database: process.env.POSTGRES_DB ?? "postgres",
+  username: process.env.POSTGRES_USER ?? "postgres",
+  password: process.env.POSTGRES_PASSWORD ?? "password",
+  ssl: process.env.POSTGRES_SSL === "true" ? { rejectUnauthorized: false } : false,
+});
 
 type TeamStructure = number[];
 
@@ -22,13 +32,13 @@ type AuthPayload = {
   [key: string]: unknown;
 };
 
-const TEAM_STRUCTURE: TeamStructure = [2, 2];
+const TEAM_STRUCTURE: TeamStructure = [1, 1];
 const MAX_PLAYERS = TEAM_STRUCTURE.reduce((acc, n) => acc + n, 0);
 
 const MODE: MatchmakingMode = "simple" as MatchmakingMode;
 
 function loadPublicKey(): string {
-  let cert = readFileSync("./public.key", "utf-8");
+  let cert = readFileSync("./public.pem", "utf-8");
   if (!cert) {
     throw new Error("No RSA public key found. Set PUBLIC_KEY_PATH or PUBLIC_KEY env var.");
   }
@@ -53,6 +63,18 @@ const io = new Server(httpServer, {
 
 let nextTableId = 1;
 const tables: Table[] = [];
+
+// TODO: fix this function with proper types later.
+async function findGameById(gameId: string): Promise<any> {
+  return new Promise((resolve, reject) => {
+  sql`SELECT 1 FROM games WHERE id = ${gameId} LIMIT 1`
+    .then((result) => {
+      resolve(result[0]);
+    }).catch(e => {
+      resolve(null);
+    });
+  });
+}
 
 function findAvailableTable(gameId: string): Table | null {
   for (const table of tables) {
@@ -117,8 +139,11 @@ async function onTableFull(table: Table): Promise<void> {
     team: getTeamAssignments(table)[socketId],
   }));
 
+  // TODO: fix this function with proper types later.
+  const game = await findGameById(table.gameId);
+
   try {
-    const response = await fetch("PLACEHOLDER_API_URL", {
+    const response = await fetch(game.hosts[0], {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -144,6 +169,7 @@ io.on("connection", (socket: Socket) => {
 
   let authedUsername: string | null = null;
   let selectedGameId: string | null = null;
+  let selectedGame: any = null;
 
   socket.on("auth", (token: string, callback) => {
     try {
@@ -164,7 +190,8 @@ io.on("connection", (socket: Socket) => {
         return;
       }
       socket.emit("auth_ok", { username: authedUsername });
-    } catch {
+    } catch(e) {
+      console.log(e);
       if(callback) {
         callback({ success: false, message: "Invalid or expired token" });
         return;
@@ -173,8 +200,18 @@ io.on("connection", (socket: Socket) => {
     }
   });
 
-  socket.on("set_game", (gameId: string, callback) => {
+  socket.on("set_game", async (gameId: string, callback) => {
     selectedGameId = gameId;
+    selectedGame = await findGameById(gameId);
+    console.log(selectedGame)
+    if(!selectedGame) {
+      if(callback) {
+        callback({ success: false, message: "Game not found" });
+        return;
+      }
+      socket.emit("game_set_error", {gameId});
+      return;
+    };
     console.log(`Client ${socket.id} set game to ${gameId}`);
     if(callback) {
       callback({ success: true, gameId });
@@ -183,10 +220,10 @@ io.on("connection", (socket: Socket) => {
     socket.emit("game_set", { gameId });
   });
 
-  socket.on("ready", (callback) => {
+  socket.on("ready", (_, callback) => {
 
     if (!authedUsername) {
-      if(callback) {
+      if(typeof callback === "function") {
         callback({ success: false, message: "Authenticate first with auth event" });
         return;
       }
@@ -195,7 +232,7 @@ io.on("connection", (socket: Socket) => {
     }
 
     if (!selectedGameId) {
-      if(callback) {
+      if(typeof callback === "function") {
         callback({ success: false, message: "Set game first with set_game event" });
         return;
       }
@@ -204,7 +241,7 @@ io.on("connection", (socket: Socket) => {
     }
 
     if(tables.some(table => table.players.has(socket.id))) {
-      if(callback) {
+      if(typeof callback === "function") {
         callback({ success: false, message: "You are already in a table" });
         return;
       }
@@ -231,7 +268,7 @@ io.on("connection", (socket: Socket) => {
         yourTeam: teamAssignments[socket.id],
       };
 
-      if(callback) {
+      if(typeof callback === "function") {
         callback({success: true, ...info });
       } else {
         socket.emit("joined_table", info);
@@ -250,7 +287,7 @@ io.on("connection", (socket: Socket) => {
     if (MODE === "advanced") {
       // TODO: implement advanced matchmaking
     }
-    
+
   });
 
   socket.on("disconnect", () => {
