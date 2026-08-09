@@ -4,6 +4,7 @@ import { Server, Socket } from "socket.io";
 import jwt from "jsonwebtoken";
 import { readFileSync, existsSync } from "node:fs";
 import postgres from "postgres";
+import { randomBytes } from "node:crypto";
 
 const sql = postgres({
   host: process.env.POSTGRES_HOST ?? "localhost",
@@ -32,7 +33,7 @@ type AuthPayload = {
   [key: string]: unknown;
 };
 
-const TEAM_STRUCTURE: TeamStructure = [1, 1];
+const TEAM_STRUCTURE: TeamStructure = [2, 2];
 const MAX_PLAYERS = TEAM_STRUCTURE.reduce((acc, n) => acc + n, 0);
 
 const MODE: MatchmakingMode = "simple" as MatchmakingMode;
@@ -67,7 +68,7 @@ const tables: Table[] = [];
 // TODO: fix this function with proper types later.
 async function findGameById(gameId: string): Promise<any> {
   return new Promise((resolve, reject) => {
-  sql`SELECT 1 FROM games WHERE id = ${gameId} LIMIT 1`
+  sql`SELECT * FROM games WHERE name = ${gameId} LIMIT 1`
     .then((result) => {
       resolve(result[0]);
     }).catch(e => {
@@ -87,7 +88,7 @@ function findAvailableTable(gameId: string): Table | null {
 
 function createTable(gameId: string, teamStructure: TeamStructure): Table {
   const table: Table = {
-    id: String(nextTableId++),
+    id: gameId.slice(0, 5) + randomBytes(4).toHex() + String(Date.now()%100),
     gameId,
     teamStructure,
     maxPlayers: teamStructure.reduce((acc, n) => acc + n, 0),
@@ -133,6 +134,7 @@ function getTeamAssignments(table: Table): Record<string, number> {
 }
 
 async function onTableFull(table: Table): Promise<void> {
+
   const players = Array.from(table.players.entries()).map(([socketId, playerId]) => ({
     socketId,
     playerId,
@@ -141,25 +143,37 @@ async function onTableFull(table: Table): Promise<void> {
 
   // TODO: fix this function with proper types later.
   const game = await findGameById(table.gameId);
+  const hosts = game.hosts;
 
   try {
-    const response = await fetch(game.hosts[0], {
+    const response = await fetch(`http://${hosts}/api/game/create`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        tableId: table.id,
-        teamStructure: table.teamStructure,
+        matchId: table.id,
+        teamAssignments: getTeamAssignments(table),
         players,
       }),
     });
+    
     const data = await response.json();
-    io.to(table.id).emit("table_full", { tableId: table.id, players, serverResponse: data });
+    io.to(table.id).emit("table_full", {ok:true, tableId: table.id, players, serverResponse: data });
+    // the matchmaker should be acknowledged by all the players here
+    // then processde to delete the table
+
+    tables.splice(tables.indexOf(table), 1);
+
   } catch (err) {
+
+    console.log(err);
+
     io.to(table.id).emit("table_full", {
+      ok: false,
       tableId: table.id,
       players,
       serverResponse: { error: "API call failed" },
     });
+
   }
 }
 
@@ -191,7 +205,7 @@ io.on("connection", (socket: Socket) => {
       }
       socket.emit("auth_ok", { username: authedUsername });
     } catch(e) {
-      console.log(e);
+      console.log("auth failed", e);
       if(callback) {
         callback({ success: false, message: "Invalid or expired token" });
         return;
@@ -203,7 +217,6 @@ io.on("connection", (socket: Socket) => {
   socket.on("set_game", async (gameId: string, callback) => {
     selectedGameId = gameId;
     selectedGame = await findGameById(gameId);
-    console.log(selectedGame)
     if(!selectedGame) {
       if(callback) {
         callback({ success: false, message: "Game not found" });
@@ -217,7 +230,9 @@ io.on("connection", (socket: Socket) => {
       callback({ success: true, gameId });
       return;
     }
+    
     socket.emit("game_set", { gameId });
+
   });
 
   socket.on("ready", (_, callback) => {
@@ -303,7 +318,7 @@ app.get("/", (_req, res) => {
   res.send("use websocket server");
 });
 
-const port = Number(process.env.PORT ?? 3000);
+const port = Number(process.env.PORT ?? 3001);
 
 httpServer.listen(port, () => {
   console.log(`Server running on http://localhost:${port}`);

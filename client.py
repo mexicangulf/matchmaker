@@ -3,9 +3,9 @@ import time
 import socketio
 import jwt
 
-SERVER_URL = "http://localhost:3000"
+SERVER_URL = "https://matchmaking.bazzite.ir/socket.io"
 PRIVATE_KEY_FILE = "private.pem"
-USERNAME = "mahdi"
+USERNAME = input("Enter your username: ").strip()
 
 sio = socketio.Client(logger=False, engineio_logger=False)
 
@@ -13,6 +13,8 @@ sio = socketio.Client(logger=False, engineio_logger=False)
 def create_jwt():
     with open(PRIVATE_KEY_FILE, "rb") as f:
         private_key = f.read()
+
+    
 
     payload = {
         "username": USERNAME,
